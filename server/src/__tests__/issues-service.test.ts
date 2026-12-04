@@ -5,6 +5,7 @@ import { sql } from "drizzle-orm";
 import {
   activityLog,
   agents,
+  authUsers,
   companies,
   companyMemberships,
   createDb,
@@ -7063,5 +7064,52 @@ describeEmbeddedPostgres("issueService.addComment createdByRunId", () => {
     expect(agentComment.body).toBe(`I updated [Morgan](/${issuePrefix}/agents/${agentId}); see [docs](https://docs.github.com/a).`);
     const userComment = await svc.addComment(issueId, written, { userId: "board-user" });
     expect(userComment.body).toBe(written);
+  });
+
+  it("derives agent attribution when a board-key comment carries a run id", async () => {
+    // THE-267: a board API key is bound to a human user, so the stored
+    // `author_type` is `user`. The durable `created_by_run_id` is the only
+    // signal that an agent wrote it, and it must survive the "genuine user"
+    // guard that otherwise protects real human comments.
+    const userId = `board-user-${randomUUID()}`;
+    await db.insert(authUsers).values({
+      id: userId,
+      name: "Board User",
+      email: `${userId}@example.test`,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const runId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      status: "running",
+    });
+
+    const comment = await svc.addComment(
+      issueId,
+      "machine analysis posted through the board key",
+      { userId, runId },
+    );
+    expect(comment.authorType).toBe("user");
+
+    const read = await svc.getComment(comment.id);
+    expect(read?.derivedAuthorAgentId).toBe(agentId);
+    expect(read?.derivedCreatedByRunId).toBe(runId);
+
+    const persisted = await db
+      .select({ derivedAuthorAgentId: issueComments.derivedAuthorAgentId })
+      .from(issueComments)
+      .where(eq(issueComments.id, comment.id))
+      .then((rows) => rows[0]?.derivedAuthorAgentId ?? null);
+    expect(persisted).toBe(agentId);
+
+    // A genuine human comment with no run id must still be left alone.
+    const humanComment = await svc.addComment(issueId, "a real human note", {
+      userId,
+    });
+    const humanRead = await svc.getComment(humanComment.id);
+    expect(humanRead?.derivedAuthorAgentId).toBeNull();
   });
 });

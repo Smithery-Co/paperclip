@@ -7470,11 +7470,16 @@ export function issueService(db: Db) {
     const issueId = comments[0]?.issueId ?? null;
     if (!companyId || !issueId) return comments;
 
-    // Guard: never reattribute a comment whose author maps to a genuine user
-    // profile. Only the non-human sentinels agents post under (e.g.
+    // Guard: never reattribute a comment whose only author signal is a genuine
+    // user profile. Only the non-human sentinels agents post under (e.g.
     // `local-board`) are eligible — even though `local-board` is itself a row in
     // the `user` table, so a plain "exists in user table" check would wrongly
     // exclude every mis-attributed agent comment.
+    //
+    // A stored `created_by_run_id` overrides this guard. It is lossless
+    // provenance: it names the run that wrote the comment even when a human
+    // board key authenticated the request (THE-267). Do not widen this to a
+    // timing overlap — that would misattribute real human comments.
     const nonSentinelAuthorUserIds = [
       ...new Set(
         preliminary
@@ -7495,11 +7500,13 @@ export function issueService(db: Db) {
           ).map((row) => row.id),
         )
       : new Set<string>();
-    // `preliminary` already guarantees a truthy `authorUserId`, so only the two
-    // "not a genuine user" arms are live: the explicit non-human sentinel, or an
-    // author id absent from the `user` table.
+    // `preliminary` already guarantees a truthy `authorUserId`. A stored run id
+    // is enough on its own; otherwise only the two "not a genuine user" arms are
+    // live: the explicit non-human sentinel, or an author id absent from the
+    // `user` table.
     const candidates = preliminary.filter(
       (comment) =>
+        !!comment.createdByRunId ||
         NON_HUMAN_SENTINEL_AUTHOR_USER_IDS.has(comment.authorUserId!) ||
         !genuineUserIds.has(comment.authorUserId!),
     );
